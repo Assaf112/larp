@@ -2458,6 +2458,91 @@ mod retirement_batch_tests {
     }
 
     #[test]
+    #[ignore = "release benchmark; run with --ignored --nocapture"]
+    fn benchmark_concurrent_reattachment_growth_lock_hold_percentiles() {
+        use std::sync::{Arc, Barrier};
+        use std::time::Duration;
+
+        const PENDING: usize = 100_000;
+        const APPENDED: usize = 100_000;
+        const ITERATIONS: usize = 10;
+        let mut samples = Vec::with_capacity(ITERATIONS);
+
+        for _ in 0..ITERATIONS {
+            let queue = Arc::new(Mutex::new(RetirementQueue::new()));
+            let drain = Arc::new(DrainState::new());
+            {
+                let mut queue = queue.lock().unwrap();
+                for index in (0..PENDING).rev() {
+                    queue.insert_by((100_000 + index as u64, index), |entry| entry.0);
+                }
+            }
+
+            // Pause the drainer inside its off-lock sort so a producer can fill
+            // the now-empty shared queue before the detached tail is reattached.
+            let paused = Arc::new(Barrier::new(2));
+            let resume = Arc::new(Barrier::new(2));
+            let first_stamp = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let (hold_ns, done_len) = std::thread::scope(|scope| {
+                let queue_for_drain = Arc::clone(&queue);
+                let drain_for_thread = Arc::clone(&drain);
+                let paused_for_thread = Arc::clone(&paused);
+                let resume_for_thread = Arc::clone(&resume);
+                let first_stamp = Arc::clone(&first_stamp);
+                let drainer = scope.spawn(move || {
+                    let mut locker = TimedLocker::default();
+                    let done = drain_for_thread.take_through_with(
+                        &queue_for_drain,
+                        None,
+                        0,
+                        |entry| {
+                            if first_stamp.swap(false, Ordering::SeqCst) {
+                                paused_for_thread.wait();
+                                resume_for_thread.wait();
+                            }
+                            entry.0
+                        },
+                        &mut locker,
+                    );
+                    (locker.hold_ns, done.len())
+                });
+
+                paused.wait();
+                {
+                    let mut queue = queue.lock().unwrap();
+                    for index in 0..APPENDED {
+                        queue.insert_by((200_000 + index as u64, index), |entry| entry.0);
+                    }
+                }
+                resume.wait();
+                drainer.join().unwrap()
+            });
+
+            assert_eq!(done_len, 0);
+            assert_eq!(drain.detached(), 0);
+            let queue = queue.lock().unwrap();
+            assert_eq!(queue.entries.len(), PENDING + APPENDED);
+            assert!(queue.sorted);
+            assert!(queue.entries.iter().zip(queue.entries.iter().skip(1)).all(
+                |(left, right)| left.0 <= right.0
+            ));
+            std::hint::black_box(&queue.entries);
+            samples.push(Duration::from_nanos(hold_ns));
+        }
+
+        samples.sort_unstable();
+        let percentile_us = |p: usize| {
+            samples[(samples.len() * p).div_ceil(100).saturating_sub(1)].as_secs_f64() * 1e6
+        };
+        println!(
+            "concurrent reattachment growth ({PENDING} detached + {APPENDED} appended): lock hold p50 {:.3} us, p95 {:.3} us, max {:.3} us",
+            percentile_us(50),
+            percentile_us(95),
+            samples.last().unwrap().as_secs_f64() * 1e6
+        );
+    }
+
+    #[test]
     fn flat_batches_account_for_capacity_and_per_stamp_container_overhead() {
         #[derive(Default)]
         #[allow(dead_code)]
