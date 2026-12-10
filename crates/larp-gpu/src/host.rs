@@ -2467,6 +2467,7 @@ mod retirement_batch_tests {
         const APPENDED: usize = 100_000;
         const ITERATIONS: usize = 10;
         let mut samples = Vec::with_capacity(ITERATIONS);
+        let mut serialized_drainer_samples = Vec::with_capacity(ITERATIONS);
 
         for _ in 0..ITERATIONS {
             let queue = Arc::new(Mutex::new(RetirementQueue::new()));
@@ -2482,8 +2483,9 @@ mod retirement_batch_tests {
             // the now-empty shared queue before the detached tail is reattached.
             let paused = Arc::new(Barrier::new(2));
             let resume = Arc::new(Barrier::new(2));
+            let second_started = Arc::new(Barrier::new(2));
             let first_stamp = Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let (hold_ns, done_len) = std::thread::scope(|scope| {
+            let (hold_ns, done_len, second_drainer_elapsed) = std::thread::scope(|scope| {
                 let queue_for_drain = Arc::clone(&queue);
                 let drain_for_thread = Arc::clone(&drain);
                 let paused_for_thread = Arc::clone(&paused);
@@ -2507,6 +2509,22 @@ mod retirement_batch_tests {
                     (locker.hold_ns, done.len())
                 });
 
+                let queue_for_second = Arc::clone(&queue);
+                let drain_for_second = Arc::clone(&drain);
+                let second_started_for_thread = Arc::clone(&second_started);
+                let second_drainer = scope.spawn(move || {
+                    second_started_for_thread.wait();
+                    let started = std::time::Instant::now();
+                    let done = drain_for_second.take_through(
+                        &queue_for_second,
+                        None,
+                        0,
+                        |entry| entry.0,
+                    );
+                    assert!(done.is_empty());
+                    started.elapsed()
+                });
+
                 paused.wait();
                 {
                     let mut queue = queue.lock().unwrap();
@@ -2514,8 +2532,12 @@ mod retirement_batch_tests {
                         queue.insert_by((200_000 + index as u64, index), |entry| entry.0);
                     }
                 }
+                second_started.wait();
+                std::thread::sleep(Duration::from_millis(1));
                 resume.wait();
-                drainer.join().unwrap()
+                let (hold_ns, done_len) = drainer.join().unwrap();
+                let second_drainer_elapsed = second_drainer.join().unwrap();
+                (hold_ns, done_len, second_drainer_elapsed)
             });
 
             assert_eq!(done_len, 0);
@@ -2528,17 +2550,32 @@ mod retirement_batch_tests {
             ));
             std::hint::black_box(&queue.entries);
             samples.push(Duration::from_nanos(hold_ns));
+            serialized_drainer_samples.push(second_drainer_elapsed);
         }
 
         samples.sort_unstable();
+        serialized_drainer_samples.sort_unstable();
         let percentile_us = |p: usize| {
             samples[(samples.len() * p).div_ceil(100).saturating_sub(1)].as_secs_f64() * 1e6
+        };
+        let serialized_percentile_us = |p: usize| {
+            serialized_drainer_samples[(serialized_drainer_samples.len() * p)
+                .div_ceil(100)
+                .saturating_sub(1)]
+            .as_secs_f64()
+                * 1e6
         };
         println!(
             "concurrent reattachment growth ({PENDING} detached + {APPENDED} appended): lock hold p50 {:.3} us, p95 {:.3} us, max {:.3} us",
             percentile_us(50),
             percentile_us(95),
             samples.last().unwrap().as_secs_f64() * 1e6
+        );
+        println!(
+            "second drainer serialized behind reattachment: end-to-end wait+drain p50 {:.3} us, p95 {:.3} us, max {:.3} us",
+            serialized_percentile_us(50),
+            serialized_percentile_us(95),
+            serialized_drainer_samples.last().unwrap().as_secs_f64() * 1e6
         );
     }
 
