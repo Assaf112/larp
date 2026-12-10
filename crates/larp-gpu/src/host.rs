@@ -2572,7 +2572,7 @@ mod retirement_batch_tests {
             samples.last().unwrap().as_secs_f64() * 1e6
         );
         println!(
-            "second drainer serialized behind reattachment: end-to-end wait+drain p50 {:.3} us, p95 {:.3} us, max {:.3} us",
+            "second drainer end-to-end wait+drain (includes deliberate 1 ms hold): p50 {:.3} us, p95 {:.3} us, max {:.3} us",
             serialized_percentile_us(50),
             serialized_percentile_us(95),
             serialized_drainer_samples.last().unwrap().as_secs_f64() * 1e6
