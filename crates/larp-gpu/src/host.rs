@@ -19341,6 +19341,186 @@ mod execute_own_retirement_tests {
     }
 
     #[test]
+    #[ignore = "paired release benchmark; run with --ignored --nocapture"]
+    fn benchmark_baseline_vs_branch_one_append_reattachment_growth() {
+        use std::sync::{Arc, Barrier};
+        use std::time::Instant;
+
+        const PENDING: usize = 100_000;
+        const ITERATIONS: usize = 20;
+        let percentile_us = |samples: &mut [u64]| {
+            samples.sort_unstable();
+            let pick = |p: usize| samples[(samples.len() * p).div_ceil(100).saturating_sub(1)] as f64 / 1000.0;
+            (
+                pick(50),
+                pick(95),
+                pick(99),
+                samples.last().copied().unwrap_or_default() as f64 / 1000.0,
+            )
+        };
+        let mut baseline_lock = Vec::with_capacity(ITERATIONS);
+        let mut baseline_drain = Vec::with_capacity(ITERATIONS);
+        let mut baseline_producer = Vec::with_capacity(ITERATIONS);
+        let mut branch_lock = Vec::with_capacity(ITERATIONS);
+        let mut branch_drain = Vec::with_capacity(ITERATIONS);
+        let mut branch_producer = Vec::with_capacity(ITERATIONS);
+
+        for iteration in 0..ITERATIONS {
+            // Baseline: the old Vec::partition path keeps the queue mutex while
+            // it scans and restores the pending tail. Start one producer while
+            // the drain is paused with that mutex held, then release both at a
+            // barrier so the producer contends with the same pending batch.
+            let queue = Arc::new(Mutex::new(
+                (0..PENDING)
+                    .rev()
+                    .map(|index| (100_000 + index as u64, index))
+                    .collect::<Vec<_>>(),
+            ));
+            let paused = Arc::new(Barrier::new(2));
+            let resume = Arc::new(Barrier::new(2));
+            let producer_ready = Arc::new(Barrier::new(2));
+            let producer_blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (lock_ns, drain_ns, producer_ns) = std::thread::scope(|scope| {
+                let queue_for_drain = Arc::clone(&queue);
+                let paused_for_drain = Arc::clone(&paused);
+                let resume_for_drain = Arc::clone(&resume);
+                let drainer = scope.spawn(move || {
+                    let mut entries = queue_for_drain.lock().unwrap();
+                    paused_for_drain.wait();
+                    resume_for_drain.wait();
+                    let held = Instant::now();
+                    let (done, keep) = std::mem::take(&mut *entries)
+                        .into_iter()
+                        .partition::<Vec<_>, _>(|(stamp, _)| *stamp <= 0);
+                    *entries = keep;
+                    let lock_ns = held.elapsed().as_nanos() as u64;
+                    drop(entries);
+                    std::hint::black_box(done);
+                    lock_ns
+                });
+
+                paused.wait();
+                let queue_for_producer = Arc::clone(&queue);
+                let producer_ready_for_thread = Arc::clone(&producer_ready);
+                let producer_blocked_for_thread = Arc::clone(&producer_blocked);
+                let producer = scope.spawn(move || {
+                    producer_ready_for_thread.wait();
+                    let wait_started = match queue_for_producer.try_lock() {
+                        Ok(mut queue) => {
+                            queue.push((200_000, iteration));
+                            return 0;
+                        }
+                        Err(std::sync::TryLockError::WouldBlock) => Instant::now(),
+                        Err(std::sync::TryLockError::Poisoned(error)) => {
+                            panic!("baseline retirement queue poisoned: {error}");
+                        }
+                    };
+                    producer_blocked_for_thread.store(true, Ordering::Release);
+                    queue_for_producer.lock().unwrap().push((200_000, iteration));
+                    wait_started.elapsed().as_nanos() as u64
+                });
+                producer_ready.wait();
+                while !producer_blocked.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                let drain_started = Instant::now();
+                resume.wait();
+                let lock_ns = drainer.join().unwrap();
+                let drain_ns = drain_started.elapsed().as_nanos() as u64;
+                let producer_ns = producer.join().unwrap();
+                (lock_ns, drain_ns, producer_ns)
+            });
+            assert_eq!(queue.lock().unwrap().len(), PENDING + 1);
+            baseline_lock.push(lock_ns);
+            baseline_drain.push(drain_ns);
+            baseline_producer.push(producer_ns);
+
+            // Branch: the real RetirementQueue drain detaches and sorts the
+            // tail off-lock. A single concurrent append occupies the shared
+            // queue before reattachment, forcing the pending tail to grow it.
+            let queue = Arc::new(Mutex::new(RetirementQueue::new()));
+            {
+                let mut queue = queue.lock().unwrap();
+                for index in (0..PENDING).rev() {
+                    queue.insert_by((100_000 + index as u64, index), |entry| entry.0);
+                }
+            }
+            let drain = Arc::new(DrainState::new());
+            let paused = Arc::new(Barrier::new(2));
+            let resume = Arc::new(Barrier::new(2));
+            let first_stamp = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let (lock_ns, drain_ns, producer_ns) = std::thread::scope(|scope| {
+                let queue_for_drain = Arc::clone(&queue);
+                let drain_for_thread = Arc::clone(&drain);
+                let paused_for_thread = Arc::clone(&paused);
+                let resume_for_thread = Arc::clone(&resume);
+                let first_stamp = Arc::clone(&first_stamp);
+                let drainer = scope.spawn(move || {
+                    let mut timer = TimedLocker::default();
+                    let done = drain_for_thread.take_through_with(
+                        &queue_for_drain,
+                        None,
+                        0,
+                        |entry| {
+                            if first_stamp.swap(false, Ordering::SeqCst) {
+                                paused_for_thread.wait();
+                                resume_for_thread.wait();
+                            }
+                            entry.0
+                        },
+                        &mut timer,
+                    );
+                    assert!(done.is_empty());
+                    timer.hold_ns
+                });
+
+                paused.wait();
+                let queue_for_producer = Arc::clone(&queue);
+                let producer = scope.spawn(move || {
+                    let started = Instant::now();
+                    queue_for_producer
+                        .lock()
+                        .unwrap()
+                        .insert_by((200_000, iteration), |entry| entry.0);
+                    started.elapsed().as_nanos() as u64
+                });
+                let producer_ns = producer.join().unwrap();
+                let drain_started = Instant::now();
+                resume.wait();
+                let lock_ns = drainer.join().unwrap();
+                let drain_ns = drain_started.elapsed().as_nanos() as u64;
+                (lock_ns, drain_ns, producer_ns)
+            });
+            assert_eq!(drain.detached(), 0);
+            let queue = queue.lock().unwrap();
+            assert_eq!(queue.entries.len(), PENDING + 1);
+            assert!(queue.sorted);
+            assert!(queue.entries.iter().zip(queue.entries.iter().skip(1)).all(
+                |(left, right)| left.0 <= right.0
+            ));
+            branch_lock.push(lock_ns);
+            branch_drain.push(drain_ns);
+            branch_producer.push(producer_ns);
+        }
+
+        let (old_l50, old_l95, old_l99, old_lmax) = percentile_us(&mut baseline_lock);
+        let (new_l50, new_l95, new_l99, new_lmax) = percentile_us(&mut branch_lock);
+        let (old_d50, old_d95, old_d99, old_dmax) = percentile_us(&mut baseline_drain);
+        let (new_d50, new_d95, new_d99, new_dmax) = percentile_us(&mut branch_drain);
+        let (old_p50, old_p95, old_p99, old_pmax) = percentile_us(&mut baseline_producer);
+        let (new_p50, new_p95, new_p99, new_pmax) = percentile_us(&mut branch_producer);
+        println!(
+            "paired forced-reattachment A/B ({PENDING} pending, one concurrent append, {ITERATIONS} rounds):"
+        );
+        println!(
+            "baseline Vec lock hold p50/p95/p99/max={old_l50:.3}/{old_l95:.3}/{old_l99:.3}/{old_lmax:.3} us; drain={old_d50:.3}/{old_d95:.3}/{old_d99:.3}/{old_dmax:.3} us; producer={old_p50:.3}/{old_p95:.3}/{old_p99:.3}/{old_pmax:.3} us"
+        );
+        println!(
+            "branch RetirementQueue lock hold p50/p95/p99/max={new_l50:.3}/{new_l95:.3}/{new_l99:.3}/{new_lmax:.3} us; drain={new_d50:.3}/{new_d95:.3}/{new_d99:.3}/{new_dmax:.3} us; producer={new_p50:.3}/{new_p95:.3}/{new_p99:.3}/{new_pmax:.3} us"
+        );
+    }
+
+    #[test]
     fn stamp_ready_retirements_drops_immediately_when_finished_already_caught_up() {
         let _state = StateGuard::enter(80, 80);
         let dropped_retired = Arc::new(AtomicBool::new(false));
