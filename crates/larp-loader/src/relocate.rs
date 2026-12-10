@@ -71,6 +71,8 @@ pub enum MoveError {
     NoRoom(usize),
     #[error("the block of ours is out of reach of the reference at title+{0:#x}")]
     Reach(u32),
+    #[error("range {0} (title+{1:#x} + {2:#x}) exceeds 32-bit image offsets")]
+    Range(usize, u32, u32),
     #[error("the code at title+{0:#x} cannot be made writable")]
     Protect(u32),
 }
@@ -197,10 +199,17 @@ pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u3
     let layout = unsafe { layout(base) }.ok_or(MoveError::Headers)?;
     let mut ranges: Vec<(u32, u32, usize)> = moved.iter().enumerate().map(|(i, m)| (m.rva, m.len, i)).collect();
     ranges.sort_unstable();
+    for &(rva, len, index) in &ranges {
+        if rva.checked_add(len).is_none() {
+            return Err(MoveError::Range(index, rva, len));
+        }
+    }
     let (lowest, highest) = match (ranges.first(), ranges.last()) {
         (Some(first), Some(last)) => (first.0, last.0 + last.1),
         _ => return Ok((Vec::new(), 0, 0, layout.code)),
     };
+    let span = highest.saturating_sub(lowest);
+    let candidate_span = span.saturating_add(4);
 
     for &at in &layout.pointers {
         // SAFETY: a relocated pointer of the image.
@@ -221,7 +230,9 @@ pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u3
             let value = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
             let next = section.start.wrapping_add(i as u32 + 4).wrapping_add(value);
             // One compare for the common case: nowhere near.
-            if next.wrapping_sub(lowest.wrapping_sub(4)) >= highest - lowest + 4 && value.wrapping_sub(lowest) >= highest - lowest {
+            if next.wrapping_sub(lowest.wrapping_sub(4)) >= candidate_span
+                && value.wrapping_sub(lowest) >= span
+            {
                 continue;
             }
             if [0u32, 1, 2, 4].iter().any(|&tail| holder(&ranges, next.wrapping_add(tail)).is_some())
@@ -585,5 +596,25 @@ mod tests {
             matches!(result, Err(MoveError::ImageRelative(0x1000, 0))),
             "expected MoveError::ImageRelative(0x1000, 0), got {result:?}"
         );
+    }
+
+    #[test]
+    fn search_rejects_a_moved_range_that_overflows_image_offsets() {
+        let bytes = overrun_image();
+        let base = bytes.as_ptr() as usize;
+        let moved = [Moved {
+            rva: u32::MAX - 3,
+            len: 8,
+            room: 8,
+            sites: 0,
+            extra: &[],
+            fields: &[],
+        }];
+        // SAFETY: the image has valid headers; the invalid moved range must
+        // be rejected before the search reads any image data through it.
+        assert!(matches!(
+            unsafe { search(base, &moved) },
+            Err(MoveError::Range(0, _, _))
+        ));
     }
 }
