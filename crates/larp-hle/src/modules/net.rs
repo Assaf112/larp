@@ -1040,6 +1040,14 @@ mod tests {
     /// The allow decision is untouched (loopback names and a missing name
     /// stay on the host path, a non-loopback name is blocked).
     #[test]
+    fn ipv4_mapped_ipv6_loopback_stays_local_only() {
+        let mapped_loopback = IpAddr::V6(Ipv6Addr::from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]));
+        let mapped_public = IpAddr::V6(Ipv6Addr::from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 8, 8, 8, 8]));
+        assert!(loopback(mapped_loopback));
+        assert!(!loopback(mapped_public));
+    }
+
+    #[test]
     fn reachable_name_allows_loopback_and_blocks_others() {
         assert!(reachable_name(Some("127.0.0.1".into())));
         assert!(reachable_name(Some("localhost".into())));
