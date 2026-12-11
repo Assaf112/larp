@@ -283,4 +283,24 @@ mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn total_minutes_saturate_when_saved_seconds_near_u64_max() {
+        let started = Instant::now();
+        let session = Session {
+            path: PathBuf::new(),
+            started,
+            previous: AtomicU64::new(u64::MAX - 30),
+            known: AtomicBool::new(true),
+            saved: Mutex::new(0),
+        };
+
+        assert_eq!(
+            session.minutes(started + Duration::from_secs(120)),
+            Minutes {
+                session: 2,
+                total: Some(u64::MAX / 60),
+            }
+        );
+    }
 }
