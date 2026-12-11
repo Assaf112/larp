@@ -77,6 +77,9 @@ pub fn optional_header_offset(data: &[u8]) -> Option<usize> {
 
 /// Offset of the file header from the start of the file.
 pub fn file_header_offset(data: &[u8]) -> Option<usize> {
+    if read_u16(data, 0)? != u16::from_le_bytes(*b"MZ") {
+        return None;
+    }
     let lfanew = read_u32(data, DOS_E_LFANEW)? as usize;
     if read_u32(data, lfanew)? != u32::from_le_bytes(*b"PE\0\0") {
         return None;
@@ -128,6 +131,7 @@ mod tests {
 
     fn minimal_pe_header(size_of_opt: u16, num_rva_and_sizes: u32, total_len: usize) -> Vec<u8> {
         let mut buf = vec![0u8; total_len];
+        buf[..2].copy_from_slice(b"MZ");
         let lfanew: u32 = 0x40;
         buf[DOS_E_LFANEW..DOS_E_LFANEW + 4].copy_from_slice(&lfanew.to_le_bytes());
         buf[lfanew as usize..lfanew as usize + NT_SIGNATURE_SIZE].copy_from_slice(b"PE\0\0");
@@ -188,6 +192,18 @@ mod tests {
         buf[0x40..0x44].copy_from_slice(b"NOPE");
         assert_eq!(file_header_offset(&buf), None);
         assert_eq!(optional_header_offset(&buf), None);
+    }
+
+    #[test]
+    fn rejects_nt_headers_without_the_dos_signature() {
+        let size_of_opt = (OPT_DATA_DIRECTORY + DATA_DIRECTORY_SIZE) as u16;
+        let opt = 0x40 + NT_SIGNATURE_SIZE + FILE_HEADER_SIZE;
+        let mut buf = minimal_pe_header(size_of_opt, 1, opt + size_of_opt as usize);
+        buf[..2].copy_from_slice(b"NO");
+
+        assert_eq!(file_header_offset(&buf), None);
+        assert_eq!(optional_header_offset(&buf), None);
+        assert_eq!(data_directory_offset(&buf, dir::IMPORT), None);
     }
 
     #[test]
