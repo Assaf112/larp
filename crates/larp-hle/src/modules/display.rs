@@ -167,3 +167,17 @@ static CAPTURE_VTABLE: Methods<6> = Methods([
     missing::<4> as *const (),    // 0x20 diagnostic clip
     take_screenshot as *const (), // 0x28
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::acquire_deferral;
+    use crate::modules::xasync::E_INVALIDARG;
+
+    #[test]
+    fn acquiring_a_display_deferral_rejects_a_null_output() {
+        assert_eq!(
+            acquire_deferral(std::ptr::null(), std::ptr::null_mut()),
+            E_INVALIDARG
+        );
+    }
+}
