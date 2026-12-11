@@ -237,6 +237,26 @@ mod parse_tests {
         // A bad line is still named by its number.
         assert_eq!(parse("\u{FEFF}1s press X\nnope\n").unwrap_err().0, 2);
     }
+
+    #[test]
+    fn nonfinite_overflowing_and_out_of_range_script_values_are_rejected() {
+        for text in [
+            "NaNs press A",
+            "infs press A",
+            "1e999s press A",
+            "f18446744073709551616 down A",
+            "0s trigger l NaN",
+            "0s stick r 1.01 0",
+        ] {
+            assert!(parse(text).is_err(), "{text:?} must be rejected");
+        }
+        assert_eq!(
+            parse("# comment\n\n0s press A\n0s trigger l 1.1")
+                .unwrap_err()
+                .0,
+            4
+        );
+    }
 }
 
 /// The host's input with the script's pad on host slot 0.
