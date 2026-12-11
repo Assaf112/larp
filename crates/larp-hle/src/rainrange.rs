@@ -30,6 +30,10 @@ static TABLE: OnceLock<&'static RainHeightRange> = OnceLock::new();
 /// read them here.
 static RANGE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 
+fn range_address(phase: usize, range_at: usize) -> Option<usize> {
+    phase.checked_add(range_at)
+}
+
 /// The hooks are about to be placed for this build. Call before them.
 pub fn hooked(table: &'static RainHeightRange) {
     if TABLE.set(table).is_ok() {
@@ -45,8 +49,11 @@ pub fn hooked(table: &'static RainHeightRange) {
 /// `phase` is the rain collision phase object, whose prepare just ran.
 pub unsafe fn prepared(phase: usize) {
     let Some(table) = TABLE.get() else { return };
+    let Some(address) = range_address(phase, table.range_at) else {
+        return;
+    };
     // SAFETY: two floats of the phase object (the caller); read as bits.
-    let pair = unsafe { ((phase + table.range_at) as *const [u32; 2]).read_unaligned() };
+    let pair = unsafe { (address as *const [u32; 2]).read_unaligned() };
     RANGE[0].store(pair[0], Relaxed);
     RANGE[1].store(pair[1], Relaxed);
     #[cfg(feature = "diagnostics")]
@@ -61,6 +68,17 @@ pub fn read() -> usize {
     #[cfg(feature = "diagnostics")]
     count::read(range_at);
     (RANGE.as_ptr() as usize).wrapping_sub(range_at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::range_address;
+
+    #[test]
+    fn phase_range_offset_rejects_address_overflow() {
+        assert_eq!(range_address(0x1000, 8), Some(0x1008));
+        assert_eq!(range_address(usize::MAX - 3, 8), None);
+    }
 }
 
 /// Diagnostics: how often the copy differed from the phase's own range at
