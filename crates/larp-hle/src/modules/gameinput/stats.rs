@@ -52,7 +52,7 @@ impl Samples {
     }
 
     fn add_duration(&mut self, d: Duration) {
-        self.add(d.as_micros() as u64);
+        self.add(d.as_micros().min(u128::from(u64::MAX)) as u64);
     }
 
     /// Count, median and worst, and empties it.
@@ -542,6 +542,14 @@ mod tests {
     use tracing::span::{Attributes, Id, Record};
 
     use super::*;
+
+    #[test]
+    fn maximum_duration_saturates_and_samples_reset_after_take() {
+        let mut samples = Samples::default();
+        samples.add_duration(Duration::MAX);
+        assert_eq!(samples.take(), (1, u32::MAX as u64, u64::MAX));
+        assert_eq!(samples.take(), (0, 0, 0));
+    }
 
     struct Lines(Arc<Mutex<Vec<String>>>, tracing::Level);
 
