@@ -168,8 +168,20 @@ fn split_windows_args(raw: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::relaunch_args;
+    use super::{relaunch_args, split_windows_args};
     use std::ffi::{OsStr, OsString};
+
+    #[test]
+    fn windows_argument_splitting_handles_escaped_quotes_and_unclosed_quote() {
+        assert_eq!(
+            split_windows_args(r#"tool "path with space\\" tail"#),
+            ["tool", "path with space\\", "tail"]
+        );
+        assert_eq!(
+            split_windows_args(r#"tool "unfinished argument"#),
+            ["tool", "unfinished argument"]
+        );
+    }
 
     #[test]
     fn relaunch_preserves_quoted_and_empty_title_arguments() {
