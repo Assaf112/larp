@@ -2341,6 +2341,9 @@ mod retirement_batch_tests {
                 .map(|_| std::sync::atomic::AtomicUsize::new(0))
                 .collect::<Vec<_>>(),
         );
+        let premature_retirements = std::sync::atomic::AtomicUsize::new(0);
+        let released_bytes = std::sync::atomic::AtomicUsize::new(0);
+        let total_bytes = std::sync::atomic::AtomicUsize::new(0);
         let done_producers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         std::thread::scope(|scope| {
@@ -2348,13 +2351,16 @@ mod retirement_batch_tests {
                 let queue = Arc::clone(&queue);
                 let drain = Arc::clone(&drain);
                 let finished = Arc::clone(&finished);
+                let total_bytes = &total_bytes;
                 let done_producers = Arc::clone(&done_producers);
                 scope.spawn(move || {
                     for i in 0..ITEMS_PER_PRODUCER {
                         // Deliberately mix in out-of-order stamps across producers.
                         let stamp = ((i ^ (p * 7 + 3)) as u64) + 1;
                         let id = p * ITEMS_PER_PRODUCER + i;
-                        queue.lock().unwrap().insert_by((stamp, id), |e| e.0);
+                        let bytes = (id % 4_096) + 1;
+                        total_bytes.fetch_add(bytes, Ordering::Relaxed);
+                        queue.lock().unwrap().insert_by((stamp, id, bytes), |e| e.0);
                         if i % 16 == 0 {
                             finished.fetch_max(stamp.saturating_sub(8), Ordering::SeqCst);
                         }
@@ -2368,13 +2374,18 @@ mod retirement_batch_tests {
                 let drain = Arc::clone(&drain);
                 let finished = Arc::clone(&finished);
                 let drained_counts = Arc::clone(&drained_counts);
+                let premature_retirements = &premature_retirements;
+                let released_bytes = &released_bytes;
                 let done_producers = Arc::clone(&done_producers);
                 scope.spawn(move || {
                     while done_producers.load(Ordering::SeqCst) < PRODUCERS {
                         let f = finished.load(Ordering::SeqCst);
-                        for (stamp, id) in drain.take_through(&queue, None, f, |e| e.0) {
-                            assert!(stamp <= f);
+                        for (stamp, id, bytes) in drain.take_through(&queue, None, f, |e| e.0) {
+                            if stamp > f {
+                                premature_retirements.fetch_add(1, Ordering::Relaxed);
+                            }
                             drained_counts[id].fetch_add(1, Ordering::Relaxed);
+                            released_bytes.fetch_add(bytes, Ordering::Relaxed);
                         }
                         std::thread::yield_now();
                     }
@@ -2382,11 +2393,39 @@ mod retirement_batch_tests {
             }
         });
 
-        for (_, id) in drain.take_through(&queue, None, u64::MAX, |e| e.0) {
+        finished.store(u64::MAX, Ordering::SeqCst);
+        let catch_up_fence = finished.load(Ordering::SeqCst);
+        let released_before_catch_up = released_bytes.load(Ordering::Relaxed);
+        let eligible_bytes_at_catch_up = queue
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|entry| entry.0 <= catch_up_fence)
+            .fold(0usize, |sum, entry| sum.saturating_add(entry.2));
+        for (_, id, bytes) in drain.take_through(&queue, None, catch_up_fence, |e| e.0) {
             drained_counts[id].fetch_add(1, Ordering::Relaxed);
+            released_bytes.fetch_add(bytes, Ordering::Relaxed);
         }
+        let eligible_bytes_left_after_catch_up = queue
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|entry| entry.0 <= catch_up_fence)
+            .fold(0usize, |sum, entry| sum.saturating_add(entry.2));
+        assert_eq!(eligible_bytes_left_after_catch_up, 0);
         assert!(queue.lock().unwrap().entries.is_empty());
         assert_eq!(drain.detached(), 0);
+        assert_eq!(premature_retirements.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            released_before_catch_up + eligible_bytes_at_catch_up,
+            total_bytes.load(Ordering::Relaxed)
+        );
+        assert_eq!(
+            released_bytes.load(Ordering::Relaxed),
+            total_bytes.load(Ordering::Relaxed)
+        );
         for count in drained_counts.iter() {
             assert_eq!(count.load(Ordering::Relaxed), 1);
         }
@@ -19391,7 +19430,7 @@ mod execute_own_retirement_tests {
                     let held = Instant::now();
                     let (done, keep) = std::mem::take(&mut *entries)
                         .into_iter()
-                        .partition::<Vec<_>, _>(|(stamp, _)| *stamp <= 0);
+                        .partition::<Vec<_>, _>(|(stamp, _)| *stamp == 0);
                     *entries = keep;
                     let lock_ns = held.elapsed().as_nanos() as u64;
                     drop(entries);
@@ -19449,7 +19488,7 @@ mod execute_own_retirement_tests {
             let paused = Arc::new(Barrier::new(2));
             let resume = Arc::new(Barrier::new(2));
             let first_stamp = Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let (lock_ns, drain_ns, producer_ns) = std::thread::scope(|scope| {
+            let (lock_ns, drain_ns, producer_ns, shared_capacity) = std::thread::scope(|scope| {
                 let queue_for_drain = Arc::clone(&queue);
                 let drain_for_thread = Arc::clone(&drain);
                 let paused_for_thread = Arc::clone(&paused);
@@ -19478,22 +19517,27 @@ mod execute_own_retirement_tests {
                 let queue_for_producer = Arc::clone(&queue);
                 let producer = scope.spawn(move || {
                     let started = Instant::now();
-                    queue_for_producer
-                        .lock()
-                        .unwrap()
-                        .insert_by((200_000, iteration), |entry| entry.0);
-                    started.elapsed().as_nanos() as u64
+                    let mut queue = queue_for_producer.lock().unwrap();
+                    queue.insert_by((200_000, iteration), |entry| entry.0);
+                    (
+                        started.elapsed().as_nanos() as u64,
+                        queue.entries.capacity(),
+                    )
                 });
-                let producer_ns = producer.join().unwrap();
+                let (producer_ns, shared_capacity) = producer.join().unwrap();
                 let drain_started = Instant::now();
                 resume.wait();
                 let lock_ns = drainer.join().unwrap();
                 let drain_ns = drain_started.elapsed().as_nanos() as u64;
-                (lock_ns, drain_ns, producer_ns)
+                (lock_ns, drain_ns, producer_ns, shared_capacity)
             });
             assert_eq!(drain.detached(), 0);
             let queue = queue.lock().unwrap();
             assert_eq!(queue.entries.len(), PENDING + 1);
+            assert!(
+                queue.entries.capacity() > shared_capacity,
+                "reattaching the detached tail must grow the producer's shared queue"
+            );
             assert!(queue.sorted);
             assert!(queue.entries.iter().zip(queue.entries.iter().skip(1)).all(
                 |(left, right)| left.0 <= right.0
