@@ -138,3 +138,19 @@ mod imp {
         (handle != 0).then(|| *cache.entry(key).or_insert(handle))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HostPolicy;
+
+    #[test]
+    fn host_policy_matches_only_allowlisted_names_and_prefixes() {
+        let policy = HostPolicy::default();
+        assert!(policy.allows("KERNEL32.DLL"));
+        assert!(policy.allows("api-ms-win-core-file-l1-2-0.dll"));
+        assert!(!policy.allows("kernel32.dll.evil"));
+        assert!(!policy.allows("api-ms-win-other-file-l1-2-0.dll"));
+
+        assert!(!HostPolicy::none().allows("kernel32.dll"));
+    }
+}
