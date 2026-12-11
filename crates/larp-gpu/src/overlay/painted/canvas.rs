@@ -47,10 +47,23 @@ pub(crate) enum Align {
 
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Canvas {
+        let len = canvas_bytes(w, h);
+        let (w, h, px) = match len {
+            Some(len) => {
+                let mut px = Vec::new();
+                if px.try_reserve_exact(len).is_ok() {
+                    px.resize(len, 0);
+                    (w, h, px)
+                } else {
+                    (0, 0, Vec::new())
+                }
+            }
+            None => (0, 0, Vec::new()),
+        };
         Canvas {
             w,
             h,
-            px: vec![0; (w * h * 4) as usize],
+            px,
             face: Face::Plain,
             k: 1.0,
         }
@@ -62,9 +75,18 @@ impl Canvas {
             return;
         }
         let a = alpha.min(1.0);
-        let i = ((y as u32 * self.w + x as u32) * 4) as usize;
+        let Some(i) = (y as usize)
+            .checked_mul(self.w as usize)
+            .and_then(|row| row.checked_add(x as usize))
+            .and_then(|pixel| pixel.checked_mul(4))
+        else {
+            return;
+        };
+        let Some(end) = i.checked_add(4) else { return };
+        let Some(p) = self.px.get_mut(i..end) else {
+            return;
+        };
         let keep = 1.0 - a;
-        let p = &mut self.px[i..i + 4];
         p[0] = (f32::from(r) * a + f32::from(p[0]) * keep).round() as u8;
         p[1] = (f32::from(g) * a + f32::from(p[1]) * keep).round() as u8;
         p[2] = (f32::from(b) * a + f32::from(p[2]) * keep).round() as u8;
@@ -147,6 +169,16 @@ impl Canvas {
         }
         w as f32
     }
+}
+
+fn canvas_bytes(w: u32, h: u32) -> Option<usize> {
+    if w > i32::MAX as u32 || h > i32::MAX as u32 {
+        return None;
+    }
+    usize::try_from(w)
+        .ok()?
+        .checked_mul(usize::try_from(h).ok()?)?
+        .checked_mul(4)
 }
 
 /// Whether this thread's GDI draws `face` in one of Bahnschrift's.
@@ -407,5 +439,26 @@ impl Gdi {
                 .collect();
             Some((w, h, mask))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Canvas, canvas_bytes};
+
+    #[test]
+    fn canvas_dimensions_reject_pixel_byte_overflow() {
+        assert_eq!(canvas_bytes(u32::MAX, u32::MAX), None);
+        let canvas = Canvas::new(u32::MAX, u32::MAX);
+        assert_eq!((canvas.w, canvas.h), (0, 0));
+        assert!(canvas.px.is_empty());
+    }
+
+    #[test]
+    fn canvas_keeps_small_dimensions_and_exact_byte_count() {
+        assert_eq!(canvas_bytes(3, 2), Some(24));
+        let canvas = Canvas::new(3, 2);
+        assert_eq!((canvas.w, canvas.h), (3, 2));
+        assert_eq!(canvas.px.len(), 24);
     }
 }
