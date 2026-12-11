@@ -501,7 +501,7 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{local, with_nul};
+    use super::{local, percent_decode, with_nul};
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
@@ -598,5 +598,12 @@ mod tests {
         }
         assert!(local(&wide(r"\movies\intro.mp4")).is_ok());
         assert!(local(&wide("/movies/intro.mp4")).is_ok());
+    }
+
+    #[test]
+    fn percent_decode_preserves_bad_escapes_and_decodes_utf8() {
+        assert_eq!(percent_decode("%E2%98%83"), "☃");
+        assert_eq!(percent_decode("clip%2Emp4%"), "clip.mp4%");
+        assert_eq!(percent_decode("%GG"), "%GG");
     }
 }
