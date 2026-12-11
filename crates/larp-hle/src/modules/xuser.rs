@@ -267,6 +267,22 @@ extern "system" fn find_for_device(_: This, _device: *const c_void, _: *mut Hand
     USER_NOT_FOUND
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{USER_NOT_FOUND, found, user};
+    use crate::modules::xasync::E_INVALIDARG;
+
+    #[test]
+    fn user_lookup_requires_an_output_only_when_a_user_is_found() {
+        assert_eq!(found(true, std::ptr::null_mut()), E_INVALIDARG);
+        assert_eq!(found(false, std::ptr::null_mut()), USER_NOT_FOUND);
+
+        let mut out = std::ptr::null();
+        assert_eq!(found(true, &mut out), 0);
+        assert_eq!(out, user());
+    }
+}
+
 // Unset slots (no title seen calls them): maximum users, gamer pictures,
 // the UTF-16 token calls, issue resolution.
 static VTABLE: Methods<35> = Methods([
