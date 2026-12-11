@@ -161,6 +161,19 @@ mod tests {
     }
 
     #[test]
+    fn directory_count_is_an_exclusive_upper_bound() {
+        let size_of_opt = (OPT_DATA_DIRECTORY + 16 * DATA_DIRECTORY_SIZE) as u16;
+        let opt = 0x40 + NT_SIGNATURE_SIZE + FILE_HEADER_SIZE;
+        let buf = minimal_pe_header(size_of_opt, 1, opt + size_of_opt as usize);
+
+        assert_eq!(
+            data_directory_offset(&buf, 0),
+            Some(opt + OPT_DATA_DIRECTORY)
+        );
+        assert_eq!(data_directory_offset(&buf, 1), None);
+    }
+
+    #[test]
     fn rejects_directory_past_end_of_buffer() {
         // Buffer ends immediately after NumberOfRvaAndSizes (0x40 + 4 + 20 + 112 = 0xC8).
         let size_of_opt = (OPT_DATA_DIRECTORY + 16 * DATA_DIRECTORY_SIZE) as u16;
