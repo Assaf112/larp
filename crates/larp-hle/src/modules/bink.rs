@@ -272,6 +272,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_null_movie_handle_is_not_dereferenced_or_skipped() {
+        assert!(!skipped(std::ptr::null_mut()));
+    }
+
+    #[test]
     fn mode_values() {
         let mode = |v: &str| parse_mode(Some(OsStr::new(v)));
         assert_eq!(parse_mode(None), Mode::Off);
