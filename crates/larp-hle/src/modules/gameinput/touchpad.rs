@@ -609,6 +609,24 @@ mod tests {
     }
 
     #[test]
+    fn touchpad_report_parsers_reject_each_one_byte_short_boundary() {
+        let usb = ds_usb_report(Some((1, 900, 500)), None);
+        let bluetooth = ds_bt_report(Some((1, 900, 500)), None);
+        for (report, bluetooth, minimum) in [(&usb[..], false, 41), (&bluetooth[..], true, 42)] {
+            assert_eq!(
+                parse_report(Sony::DualSense, &report[..minimum - 1], bluetooth).as_slice(),
+                &[]
+            );
+            assert_eq!(
+                parse_report(Sony::DualSense, &report[..minimum], bluetooth)
+                    .as_slice()
+                    .len(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn parses_dualshock4_usb_and_bt_multi_packet_reports() {
         let mut usb = [0u8; 64];
         usb[0] = 0x01;
