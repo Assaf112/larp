@@ -315,6 +315,41 @@ mod device_type {
                 INVALID_PARAMETER
             );
         }
+
+        #[test]
+        fn query_value_reports_required_size_before_rejecting_a_short_buffer() {
+            let name: Vec<u16> = VALUE.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut kind = 0;
+            let mut size = 0;
+            assert_eq!(
+                RegQueryValueExW(
+                    oem(),
+                    name.as_ptr(),
+                    std::ptr::null_mut(),
+                    &mut kind,
+                    std::ptr::null_mut(),
+                    &mut size,
+                ),
+                SUCCESS
+            );
+            assert_eq!(kind, DWORD);
+            assert_eq!(size, 4);
+
+            let mut data = [0u8; 3];
+            size = data.len() as u32;
+            assert_eq!(
+                RegQueryValueExW(
+                    oem(),
+                    name.as_ptr(),
+                    std::ptr::null_mut(),
+                    &mut kind,
+                    data.as_mut_ptr(),
+                    &mut size,
+                ),
+                MORE_DATA
+            );
+            assert_eq!(size, 4);
+        }
     }
 }
 pub(crate) use device_type::module;
