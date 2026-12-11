@@ -1553,3 +1553,13 @@ fn layout_writes_checked_size() {
     assert_eq!(&out[8..12], &5u32.to_le_bytes());
     assert_eq!(reportable_size(u64::from(u32::MAX) + 2), None);
 }
+
+#[cfg(test)]
+#[test]
+fn truncated_or_invalid_manifests_are_rejected_without_panicking() {
+    assert_eq!(parse_manifest(&[]), None);
+    assert_eq!(parse_manifest(&[1, 0, 0]), None);
+    assert_eq!(parse_manifest(&[u32::MAX as u8, 0, 0, 0, b'x']), None);
+    assert_eq!(parse_manifest(&[1, 0, 0, 0, 0xff]), None);
+    assert_eq!(parse_manifest(&manifest("", "", &[])), Some(vec![String::new(), String::new()]));
+}
