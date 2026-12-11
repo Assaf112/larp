@@ -154,11 +154,28 @@ impl ThunkBlock {
 
 #[cfg(test)]
 mod tests {
-    use super::check_instruction_cache_flush;
+    use super::{
+        ImportSite, UnimplementedPolicy, check_instruction_cache_flush, unimplemented_import,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
     #[test]
     fn import_stub_seal_reports_instruction_cache_flush_failure() {
         assert!(check_instruction_cache_flush(0).is_err());
         assert!(check_instruction_cache_flush(1).is_ok());
+    }
+
+    #[test]
+    fn return_zero_imports_count_calls_without_trapping() {
+        let site = Box::leak(Box::new(ImportSite {
+            dll: "xgame.dll".into(),
+            symbol: "UnimplementedApi".into(),
+            policy: UnimplementedPolicy::ReturnZero,
+            calls: AtomicU64::new(0),
+        }));
+
+        assert_eq!(unimplemented_import(site), 0);
+        assert_eq!(unimplemented_import(site), 0);
+        assert_eq!(site.calls.load(Relaxed), 2);
     }
 }
