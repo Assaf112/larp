@@ -158,3 +158,24 @@ static VTABLE: Methods<18> = Methods([
     register as *const (),             // 0x80 hint changed (never)
     unregister as *const (),           // 0x88
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connectivity_hint_reports_the_initialized_offline_state() {
+        assert_eq!(connectivity_hint(std::ptr::null(), std::ptr::null_mut()), xasync::E_INVALIDARG);
+        let mut hint = ConnectivityHint {
+            level: 0,
+            cost: u32::MAX,
+            interface_type: u32::MAX,
+            initialized: false,
+            approaching_data_limit: true,
+            over_data_limit: true,
+            roaming: true,
+        };
+        assert_eq!(connectivity_hint(std::ptr::null(), &mut hint), 0);
+        assert_eq!(hint, OFFLINE);
+    }
+}
