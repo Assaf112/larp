@@ -494,9 +494,11 @@ fn parse_tls(
         let array_rva = va_to_rva(callbacks_va, image_base)?;
         let array = data_at(sections, data, array_rva)
             .ok_or_else(|| PeError::Malformed("TLS callback array outside of sections".into()))?;
+        let mut terminated = false;
         for slot in array.as_chunks::<8>().0.iter().take(MAX_TLS_CALLBACKS) {
             let va = u64::from_le_bytes(*slot);
             if va == 0 {
+                terminated = true;
                 break;
             }
             // Header values are untrusted: the callback RVA must lie inside
@@ -509,16 +511,21 @@ fn parse_tls(
             }
             callback_rvas.push(rva);
         }
-        // `.take(MAX_TLS_CALLBACKS)` above would silently drop a longer
-        // array. Peek the next slot instead: a nonzero entry there means
-        // the real array continues past the limit we are willing to walk.
-        if callback_rvas.len() == MAX_TLS_CALLBACKS
-            && let Some(slot) = array.as_chunks::<8>().0.get(MAX_TLS_CALLBACKS)
-            && u64::from_le_bytes(*slot) != 0
-        {
-            return Err(PeError::Malformed(format!(
-                "TLS callback array has more than {MAX_TLS_CALLBACKS} callbacks"
-            )));
+        if !terminated {
+            let next_slot = array.as_chunks::<8>().0.get(MAX_TLS_CALLBACKS);
+            match next_slot {
+                Some(slot) if u64::from_le_bytes(*slot) == 0 => {}
+                Some(_) if callback_rvas.len() == MAX_TLS_CALLBACKS => {
+                    return Err(PeError::Malformed(format!(
+                        "TLS callback array has more than {MAX_TLS_CALLBACKS} callbacks"
+                    )));
+                }
+                _ => {
+                    return Err(PeError::Malformed(format!(
+                        "TLS callback array has no null terminator within {MAX_TLS_CALLBACKS} entries"
+                    )));
+                }
+            }
         }
     }
     Ok(Some(TlsInfo {
@@ -724,6 +731,21 @@ mod tests {
         let info = ImageInfo::parse(&data).expect("in-image callback RVA must parse");
         let tls = info.tls.expect("TLS directory present");
         assert_eq!(tls.callback_rvas, vec![0x1200]);
+    }
+
+    #[test]
+    fn tls_callback_array_without_a_null_terminator_is_rejected() {
+        let mut data = build_pe_with_tls_callback(IMAGE_BASE + 0x1200);
+        for slot in data[0x300..0x400].chunks_exact_mut(8) {
+            slot.copy_from_slice(&(IMAGE_BASE + 0x1200).to_le_bytes());
+        }
+
+        let error = ImageInfo::parse(&data).expect_err("unterminated callback array is malformed");
+        assert!(matches!(
+            error,
+            PeError::Malformed(message)
+                if message.contains("TLS callback array") && message.contains("null terminator")
+        ));
     }
 
     #[test]
