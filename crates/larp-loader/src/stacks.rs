@@ -305,6 +305,19 @@ mod tests {
     }
 
     #[test]
+    fn parse_times_handles_nan_negative_infinity_and_negative_seconds() {
+        assert_eq!(
+            parse_times("NaN,-inf,-0.5,0,invalid"),
+            vec![
+                std::time::Duration::ZERO,
+                std::time::Duration::ZERO,
+                std::time::Duration::MAX,
+                std::time::Duration::MAX,
+            ]
+        );
+    }
+
+    #[test]
     fn read_stack_bounds_reads_valid_tib_and_rejects_null() {
         assert_eq!(read_stack_bounds(std::ptr::null()), None);
         assert_eq!(read_stack_bounds(usize::MAX as *const usize), None);
