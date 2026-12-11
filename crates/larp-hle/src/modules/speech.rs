@@ -119,3 +119,41 @@ static VTABLE: Methods<22> = Methods([
     missing::<20> as *const (),     // 0xa0
     create_stream as *const (),     // 0xa8 from SSML
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::{SILENCE, S_OK, stream_data};
+    use crate::modules::xasync::E_NOT_SUFFICIENT_BUFFER;
+
+    #[test]
+    fn speech_stream_data_checks_capacity_before_copying() {
+        let mut short = [0xa5; SILENCE.len()];
+        let mut used = 0;
+        assert_eq!(
+            stream_data(
+                std::ptr::null(),
+                std::ptr::null(),
+                SILENCE.len() - 1,
+                short.as_mut_ptr(),
+                &mut used,
+            ),
+            E_NOT_SUFFICIENT_BUFFER
+        );
+        assert_eq!(short, [0xa5; SILENCE.len()]);
+        assert_eq!(used, 0);
+
+        let mut full = [0; SILENCE.len()];
+        assert_eq!(
+            stream_data(
+                std::ptr::null(),
+                std::ptr::null(),
+                full.len(),
+                full.as_mut_ptr(),
+                &mut used,
+            ),
+            S_OK
+        );
+        assert_eq!(full, SILENCE);
+        assert_eq!(used, SILENCE.len());
+    }
+}
