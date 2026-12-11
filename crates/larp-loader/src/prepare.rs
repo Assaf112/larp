@@ -139,10 +139,32 @@ fn dir64_relocations(bytes: &[u8], info: &ImageInfo) -> Vec<(usize, u32)> {
     else {
         return out;
     };
-    let Some(start) = info.rva_to_file_offset(rva).filter(|_| size != 0) else {
+    let Some((start, section_bytes)) = info
+        .sections
+        .iter()
+        .find_map(|section| {
+            let delta = rva.checked_sub(section.rva)?;
+            let backed = if section.virtual_size == 0 {
+                section.file_size
+            } else {
+                section.virtual_size.min(section.file_size)
+            };
+            if delta >= backed {
+                return None;
+            }
+            let remaining = backed.checked_sub(delta)?;
+            let start = section.file_offset.checked_add(delta)?;
+            Some((start, remaining))
+        })
+        .filter(|_| size != 0)
+    else {
         return out;
     };
-    let (mut at, end) = (start as usize, start as usize + size as usize);
+    let start = start as usize;
+    let Some(end) = start.checked_add(size.min(section_bytes) as usize) else {
+        return out;
+    };
+    let mut at = start;
     while at + 8 <= end {
         let (Some(page), Some(block)) =
             (layout::read_u32(bytes, at), layout::read_u32(bytes, at + 4))
@@ -315,6 +337,30 @@ mod tests {
             layout::read_u16(&prepared.bytes, RELOC_BLOCK + 10),
             Some(DIR64 << 12 | 0x020),
             "an unrelated DIR64 entry must be untouched"
+        );
+    }
+
+    #[test]
+    fn relocation_walk_does_not_read_past_section_raw_data() {
+        const DIR64: u16 = 10;
+        let mut data = build_pe(0x1000, &[]);
+        let directory = OPTIONAL_HEADER
+            + layout::OPT_DATA_DIRECTORY
+            + dir::BASERELOC * layout::DATA_DIRECTORY_SIZE;
+        data[directory..directory + 4].copy_from_slice(&0x13F8u32.to_le_bytes());
+        data[directory + 4..directory + 8].copy_from_slice(&16u32.to_le_bytes());
+        // The section ends at file offset 0x600. Put a valid-looking DIR64
+        // block header at its last eight bytes, with the entry just beyond it.
+        data.resize(0x602, 0);
+        data[0x5F8..0x5FC].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[0x5FC..0x600].copy_from_slice(&10u32.to_le_bytes());
+        data[0x600..0x602].copy_from_slice(&(DIR64 << 12 | 0x18).to_le_bytes());
+
+        let prepared = prepare(&data).expect("trailing bytes do not invalidate the PE section");
+        assert_eq!(
+            layout::read_u16(&prepared.bytes, 0x600),
+            Some(DIR64 << 12 | 0x18),
+            "a relocation entry outside the section must not be interpreted or patched"
         );
     }
 }
