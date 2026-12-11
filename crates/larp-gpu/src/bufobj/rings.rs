@@ -151,6 +151,21 @@ static USES: Mutex<Option<HashMap<UseKey, u64>>> = Mutex::new(None);
 /// The first of each key said.
 const SAY: u64 = 4;
 
+fn member_count(count: u8) -> usize {
+    usize::from(count).min(3)
+}
+
+fn member_memory(members: &[usize; 3], member: Option<u8>) -> usize {
+    member.and_then(|m| members.get(usize::from(m)).copied()).unwrap_or(0)
+}
+
+fn past_end(address: u64, asked: u64, start: u64, len: u64) -> bool {
+    match (address.checked_add(asked), start.checked_add(len)) {
+        (Some(end), Some(object_end)) => end > object_end,
+        _ => true,
+    }
+}
+
 fn ring_words(name: usize) -> String {
     format!("title+{name:#x}")
 }
@@ -176,8 +191,8 @@ pub(crate) fn opened(name: usize, ring: usize, member: Option<u8>, members: [usi
             r.opens = [None; 3];
         }
         (r.ring, r.members, r.count) = (ring, members, count);
-        if let Some(m) = member {
-            r.opens[m as usize] = Some(Open { state, counter });
+        if let Some(m) = member.and_then(|m| r.opens.get_mut(usize::from(m))) {
+            *m = Some(Open { state, counter });
         }
     }
     let times = {
@@ -191,7 +206,7 @@ pub(crate) fn opened(name: usize, ring: usize, member: Option<u8>, members: [usi
         tracing::debug!(
             ring = ring_words(name),
             member = member.map_or_else(|| "?".to_owned(), |m| m.to_string()),
-            member_memory = format_args!("{:#x}", member.map_or(0, |m| members[m as usize])),
+            member_memory = format_args!("{:#x}", member_memory(&members, member)),
             thread = flags_words(state.flags),
             live = number(state.live),
             snapshot = number(state.snapshot),
@@ -210,7 +225,7 @@ pub(crate) fn used(object: &Object, address: u64, asked: u64, kept: u64, who: &s
     let found = {
         let rings = RINGS.lock().unwrap_or_else(|e| e.into_inner());
         rings.iter().find_map(|r| {
-            r.members[..r.count as usize]
+            r.members[..member_count(r.count)]
                 .iter()
                 .position(|&m| m == object.start)
                 .map(|m| (r.name, r.ring, m, r.opens[m]))
@@ -250,7 +265,7 @@ pub(crate) fn used(object: &Object, address: u64, asked: u64, kept: u64, who: &s
         member_base = format_args!("{start:#x}"),
         member_width = len,
         offset = address.wrapping_sub(start),
-        past_end = address + asked > start + len,
+        past_end = past_end(address, asked, start, len),
         asked_by = chain_words(&chain),
         "buffer objects: a list uses a watched ring's member under its open write lock (the first {SAY} of each ring \
          and thread flags at the open and at the use; counted)"
@@ -297,4 +312,29 @@ pub(crate) fn report() {
         if opens.is_empty() { "none".to_owned() } else { opens.join(", ") },
         if uses.is_empty() { "none".to_owned() } else { uses.join(", ") },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{member_count, member_memory, past_end};
+
+    #[test]
+    fn ring_watch_bounds_member_counts_and_indices() {
+        assert_eq!(member_count(0), 0);
+        assert_eq!(member_count(3), 3);
+        assert_eq!(member_count(u8::MAX), 3);
+
+        let members = [10, 20, 30];
+        assert_eq!(member_memory(&members, Some(2)), 30);
+        assert_eq!(member_memory(&members, Some(3)), 0);
+        assert_eq!(member_memory(&members, None), 0);
+    }
+
+    #[test]
+    fn ring_watch_range_check_treats_overflow_as_outside() {
+        assert!(!past_end(12, 4, 10, 8));
+        assert!(past_end(12, 7, 10, 8));
+        assert!(past_end(u64::MAX, 1, 0, u64::MAX));
+        assert!(past_end(0, 0, u64::MAX, 1));
+    }
 }
