@@ -46,6 +46,10 @@ fn is_ours(id: *const c_char) -> bool {
     text(id).is_some_and(|id| id == identifier())
 }
 
+fn add_package_bytes(total: u64, next: u64) -> u64 {
+    total.saturating_add(next)
+}
+
 /// Bytes below a package folder. Directory links do not add external data
 /// to the installed package and can form cycles, so do not follow them.
 fn package_bytes_in(root: &Path) -> u64 {
@@ -61,7 +65,7 @@ fn package_bytes_in(root: &Path) -> u64 {
                 Ok(_) => entry.metadata().map_or(0, |metadata| metadata.len()),
                 Err(_) => 0,
             })
-            .sum()
+            .fold(0, add_package_bytes)
     }
     size(root)
 }
@@ -322,7 +326,7 @@ static VTABLE: Methods<40> = Methods([
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::package_bytes_in;
+    use super::{add_package_bytes, package_bytes_in};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -355,5 +359,11 @@ mod tests {
         assert_eq!(package_bytes_in(&root), 5);
 
         std::fs::remove_dir_all(root).expect("remove package tree");
+    }
+
+    #[test]
+    fn package_byte_totals_saturate_at_u64_max() {
+        assert_eq!(add_package_bytes(u64::MAX - 2, 3), u64::MAX);
+        assert_eq!(add_package_bytes(10, 20), 30);
     }
 }
