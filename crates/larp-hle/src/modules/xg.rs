@@ -634,6 +634,22 @@ mod tests {
     }
 
     #[test]
+    fn texture_api_rejects_missing_outputs_and_invalid_descriptions() {
+        let mut desc = test_2d_desc();
+        let mut computer = std::ptr::null_mut();
+        assert_eq!(XGCreateTextureComputer(std::ptr::null(), &mut computer), E_INVALIDARG);
+        assert!(computer.is_null());
+        assert_eq!(XGCreateTextureComputer(&desc, std::ptr::null_mut()), E_INVALIDARG);
+        desc.dimension = u32::MAX;
+        assert_eq!(XGCreateTextureComputer(&desc, &mut computer), E_INVALIDARG);
+        assert!(computer.is_null());
+        let mut layout = 0xdead_beef;
+        assert_eq!(XGSuggestSwizzleMode(std::ptr::null(), 0, &mut layout), E_INVALIDARG);
+        assert_eq!(layout, 0xdead_beef);
+        assert_eq!(XGSuggestSwizzleMode(&desc, 0, std::ptr::null_mut()), E_INVALIDARG);
+    }
+
+    #[test]
     fn tiling_with_null_out_reports_available_count_without_writing() {
         let desc = test_2d_desc();
         let mut computer = std::ptr::null_mut();
