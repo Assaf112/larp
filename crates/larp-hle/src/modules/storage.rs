@@ -104,6 +104,14 @@ fn used_bytes_seen(dir: &Path, before: &mut dyn FnMut(&Path)) -> Result<u64, (Pa
     for entry in std::fs::read_dir(dir).map_err(at_dir)? {
         let entry = entry.map_err(at_dir)?;
         let path = entry.path();
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) if gone(&error) => continue,
+            Err(error) => return Err((path, error)),
+        };
+        if kind.is_symlink() {
+            continue;
+        }
         let metadata = match entry.metadata() {
             Ok(metadata) => metadata,
             Err(error) if gone(&error) => continue,
@@ -250,6 +258,34 @@ mod tests {
         std::fs::write(nested.join("data"), b"12345").unwrap();
         assert_eq!(used_bytes(&dir).unwrap(), 8);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn directory_links_do_not_add_external_storage_bytes() {
+        use std::process::Command;
+
+        let dir = scratch("junction");
+        let external = scratch("junction-target");
+        std::fs::write(external.join("outside.bin"), [0u8; 512]).unwrap();
+        let link = dir.join("outside");
+        let quoted = |path: &Path| {
+            format!("'{}'", path.display().to_string().replace('\'', "''"))
+        };
+        let command = format!(
+            "New-Item -ItemType Junction -Path {} -Target {} | Out-Null",
+            quoted(&link),
+            quoted(&external)
+        );
+        let linked = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &command])
+            .status()
+            .expect("create directory junction");
+        assert!(linked.success(), "create directory junction");
+
+        assert_eq!(used_bytes(&dir).unwrap(), 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&external).unwrap();
     }
 
     #[test]
