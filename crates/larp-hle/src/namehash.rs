@@ -29,3 +29,24 @@ const fn one_at_a_time(name: &str, lower: bool) -> u32 {
     h ^= h >> 11;
     h.wrapping_add(h << 15)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{joaat, joaat_as_written};
+
+    #[test]
+    fn action_name_hashes_match_title_vectors() {
+        assert_eq!(joaat("INPUT_PREV_CAMERA"), 0x098c_0832);
+        assert_eq!(joaat_as_written("INPUT_PREV_CAMERA"), 0x04ee_4cd5);
+        assert_eq!(joaat("INPUT_LOOK_LR"), 0xa987_235f);
+        assert_eq!(joaat_as_written("INPUT_LOOK_LR"), 0x84ac_c8c7);
+    }
+
+    #[test]
+    fn case_insensitive_hash_uses_lowercase_bytes() {
+        assert_eq!(joaat("AbC"), joaat("aBc"));
+        assert_ne!(joaat_as_written("AbC"), joaat_as_written("aBc"));
+        assert_eq!(joaat(""), 0);
+        assert_eq!(joaat_as_written(""), 0);
+    }
+}
