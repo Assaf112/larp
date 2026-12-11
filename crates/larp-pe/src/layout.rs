@@ -71,7 +71,10 @@ pub fn optional_header_offset(data: &[u8]) -> Option<usize> {
     let file = file_header_offset(data)?;
     let size = read_u16(data, file.checked_add(FILE_HEADER_SIZE_OF_OPTIONAL_HEADER)?)? as usize;
     let optional = file.checked_add(FILE_HEADER_SIZE)?;
-    data.get(optional..optional.checked_add(size)?)?;
+    let header = data.get(optional..optional.checked_add(size)?)?;
+    if size < OPT_DATA_DIRECTORY || read_u16(header, 0)? != 0x020B {
+        return None;
+    }
     Some(optional)
 }
 
@@ -134,6 +137,7 @@ mod tests {
         let file = lfanew as usize + NT_SIGNATURE_SIZE;
         buf[file + 16..file + 18].copy_from_slice(&size_of_opt.to_le_bytes());
         let opt = file + FILE_HEADER_SIZE;
+        buf[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
         buf[opt + OPT_NUMBER_OF_RVA_AND_SIZES..opt + OPT_NUMBER_OF_RVA_AND_SIZES + 4]
             .copy_from_slice(&num_rva_and_sizes.to_le_bytes());
         buf
@@ -196,5 +200,25 @@ mod tests {
         let opt = 0x40 + NT_SIGNATURE_SIZE + FILE_HEADER_SIZE;
         let buf = minimal_pe_header(size_of_opt, 1, opt + size_of_opt as usize - 1);
         assert_eq!(optional_header_offset(&buf), None);
+    }
+
+    #[test]
+    fn rejects_optional_headers_shorter_than_pe32plus_standard_fields() {
+        let size_of_opt = (OPT_DATA_DIRECTORY - 1) as u16;
+        let opt = 0x40 + NT_SIGNATURE_SIZE + FILE_HEADER_SIZE;
+        let buf = minimal_pe_header(size_of_opt, 0, opt + OPT_DATA_DIRECTORY);
+
+        assert_eq!(optional_header_offset(&buf), None);
+    }
+
+    #[test]
+    fn rejects_pe32_magic_when_reading_pe32plus_offsets() {
+        let size_of_opt = (OPT_DATA_DIRECTORY + DATA_DIRECTORY_SIZE) as u16;
+        let opt = 0x40 + NT_SIGNATURE_SIZE + FILE_HEADER_SIZE;
+        let mut buf = minimal_pe_header(size_of_opt, 1, opt + size_of_opt as usize);
+        buf[opt..opt + 2].copy_from_slice(&0x010Bu16.to_le_bytes());
+
+        assert_eq!(optional_header_offset(&buf), None);
+        assert_eq!(data_directory_offset(&buf, dir::IMPORT), None);
     }
 }
