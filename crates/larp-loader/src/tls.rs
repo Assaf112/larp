@@ -127,7 +127,10 @@ fn patch(code: &mut [u8], at: usize, thunks: usize) -> Result<usize> {
 /// Fills `block` with one thunk per register: `mov r, gs:[0x58];
 /// lea r, [r + index * 8]; ret` (flags untouched, like the load it replaces).
 fn thunks(block: *mut u8, index: u32) -> Result<usize> {
-    let disp = (index * 8).to_le_bytes();
+    let disp = index
+        .checked_mul(8)
+        .ok_or_else(|| anyhow::anyhow!("TLS index byte offset overflows u32"))?
+        .to_le_bytes();
     for reg in 0..16u8 {
         let (r, low) = (reg >> 3, reg & 7);
         let mut code = vec![0x65, 0x48 | r << 2, 0x8B, low << 3 | 4, 0x25, 0x58, 0, 0, 0];
@@ -263,5 +266,12 @@ mod tests {
         let err = patch(&mut code, at, thunks).unwrap_err();
         assert!(err.to_string().contains("rel32"), "{err}");
         assert_eq!(code, before, "code must be untouched on bail");
+    }
+
+    #[test]
+    fn thunk_rejects_an_index_whose_byte_offset_overflows() {
+        let error = thunks(std::ptr::null_mut(), u32::MAX)
+            .expect_err("a TLS index with an overflowing byte offset is malformed");
+        assert!(error.to_string().contains("overflows u32"));
     }
 }
