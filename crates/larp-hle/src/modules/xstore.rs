@@ -480,4 +480,12 @@ mod tests {
         assert_eq!(out._pad0, [0; 2]);
         assert_eq!(out._pad1, [0; 4]);
     }
+
+    #[test]
+    fn only_the_owned_game_license_handle_is_valid() {
+        assert!(is_license_valid(std::ptr::null(), handle(&VALID)));
+        assert!(!is_license_valid(std::ptr::null(), handle(&INVALID)));
+        assert!(!is_license_valid(std::ptr::null(), std::ptr::null()));
+        assert!(!is_license_valid(std::ptr::null(), 1usize as Handle));
+    }
 }
