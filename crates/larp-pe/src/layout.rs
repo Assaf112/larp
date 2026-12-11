@@ -177,6 +177,17 @@ mod tests {
     }
 
     #[test]
+    fn integer_reads_accept_the_last_complete_bytes_and_reject_one_past() {
+        let bytes = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(read_u16(&bytes, 7), Some(0x0807));
+        assert_eq!(read_u16(&bytes, 8), None);
+        assert_eq!(read_u32(&bytes, 5), Some(0x0807_0605));
+        assert_eq!(read_u32(&bytes, 6), None);
+        assert_eq!(read_u64(&bytes, 1), Some(0x0807_0605_0403_0201));
+        assert_eq!(read_u64(&bytes, 2), None);
+    }
+
+    #[test]
     fn rejects_missing_or_truncated_nt_headers() {
         let mut buf = vec![0u8; DOS_E_LFANEW + 4];
         buf[DOS_E_LFANEW..DOS_E_LFANEW + 4].copy_from_slice(&0x40u32.to_le_bytes());
