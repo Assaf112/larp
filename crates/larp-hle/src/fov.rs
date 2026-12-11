@@ -65,7 +65,7 @@ pub fn set(view: FovView, horizontal: Option<f32>) {
 /// The factor on the tangent of the half angle that makes the title's
 /// normal view `horizontal` degrees wide at 16:9; at least 1.
 fn factor_of(horizontal: f32) -> f32 {
-    if horizontal <= 0.0 {
+    if !horizontal.is_finite() || horizontal <= 0.0 {
         return 1.0;
     }
     let wanted = (horizontal.to_radians() / 2.0).tan() * 9.0 / 16.0;
@@ -200,6 +200,14 @@ mod tests {
     fn the_titles_view_is_untouched_by_default_and_never_narrowed() {
         assert_eq!(widened(TITLE_VERTICAL, factor_of(0.0)), TITLE_VERTICAL);
         assert_eq!(widened(TITLE_VERTICAL, factor_of(60.0)), TITLE_VERTICAL);
+    }
+
+    #[test]
+    fn non_finite_horizontal_choices_leave_the_titles_view_unchanged() {
+        for horizontal in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(factor_of(horizontal), 1.0);
+            assert_eq!(widened(TITLE_VERTICAL, factor_of(horizontal)), TITLE_VERTICAL);
+        }
     }
 
     #[test]
