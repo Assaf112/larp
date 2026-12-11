@@ -124,7 +124,7 @@ struct Ring {
 impl Ring {
     fn new(capacity: usize) -> Self {
         Self {
-            data: vec![[0.0; 2]; capacity].into_boxed_slice(),
+            data: vec![[0.0; 2]; capacity.max(1)].into_boxed_slice(),
             start: 0,
             len: 0,
             frames: 0,
@@ -844,6 +844,15 @@ pub(super) fn install() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_capacity_ring_remains_safe_to_push_and_pop() {
+        let mut ring = Ring::new(0);
+        ring.push(&[1.0], &[-1.0]);
+        let mut out = [[9.0; 2]; 1];
+        assert_eq!(ring.pop_into(&mut out), 1);
+        assert_eq!(out, [[1.0, -1.0]]);
+    }
 
     #[test]
     fn ring_keeps_order_and_drops_oldest() {
