@@ -853,4 +853,19 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn wire_payload_nulls_and_oversized_lengths_are_bounded() {
+        assert!(unsafe { wire_bytes(std::ptr::null(), u32::MAX) }.is_empty());
+
+        let bytes = vec![0xA5u8; MAX_WIRE_BYTES + 1];
+        let empty = unsafe { wire_bytes(bytes.as_ptr().cast(), 0) };
+        assert!(empty.is_empty());
+
+        // SAFETY: `bytes` has more than MAX_WIRE_BYTES readable bytes, the cap
+        // `wire_bytes` applies before constructing its slice.
+        let bounded = unsafe { wire_bytes(bytes.as_ptr().cast(), u32::MAX) };
+        assert_eq!(bounded.len(), MAX_WIRE_BYTES);
+        assert!(bounded.iter().all(|&byte| byte == 0xA5));
+    }
 }
