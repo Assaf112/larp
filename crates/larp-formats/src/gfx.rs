@@ -1338,4 +1338,20 @@ mod tests {
         let truncated_sprite = movie(&[tag(DEFINE_SPRITE, &[1, 0]), tag(END, &[])]);
         assert!(Movie::parse(&truncated_sprite).unwrap().sprites().is_none());
     }
+
+    #[test]
+    fn movie_parser_rejects_each_truncation_of_a_long_tag() {
+        let original = movie(&[long_tag(DEFINE_SPRITE, &[0xA5; 96]), tag(END, &[])]);
+        assert!(Movie::parse(&original).is_some());
+
+        for len in 19..original.len() {
+            let mut truncated = original[..len].to_vec();
+            truncated[4..8].copy_from_slice(&u32::try_from(len).unwrap().to_le_bytes());
+            assert!(
+                Movie::parse(&truncated).is_none(),
+                "accepted a movie truncated at byte {len} of {}",
+                original.len()
+            );
+        }
+    }
 }
