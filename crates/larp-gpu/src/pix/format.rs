@@ -919,4 +919,35 @@ mod tests {
         let rendered = format_pix_string(&fmt, &args, 0, qwords, args.len());
         assert_eq!(rendered.chars().count(), MAX_OUTPUT_CHARS);
     }
+
+    #[test]
+    fn dynamic_int_min_width_is_capped_and_negative_precision_is_omitted() {
+        let mut width_and_value = Vec::new();
+        width_and_value.extend_from_slice(&(i32::MIN as u32 as u64).to_le_bytes());
+        width_and_value.extend_from_slice(&7u64.to_le_bytes());
+        let rendered = format_pix_string(
+            "%*d",
+            &width_and_value,
+            0,
+            2,
+            width_and_value.len(),
+        );
+        assert_eq!(rendered.chars().count(), MAX_WIDTH_PREC);
+        assert!(rendered.starts_with('7'));
+        assert!(rendered[1..].chars().all(|ch| ch == ' '));
+
+        let mut precision_and_value = Vec::new();
+        precision_and_value.extend_from_slice(&(i32::MIN as u32 as u64).to_le_bytes());
+        precision_and_value.extend_from_slice(&7u64.to_le_bytes());
+        assert_eq!(
+            format_pix_string(
+                "%.*d",
+                &precision_and_value,
+                0,
+                2,
+                precision_and_value.len()
+            ),
+            "7"
+        );
+    }
 }
