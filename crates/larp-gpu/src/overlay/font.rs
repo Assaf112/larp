@@ -424,3 +424,24 @@ mod windows_gdi {
         Some(alpha)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{HEIGHT, WIDTH, glyph, rows};
+
+    #[test]
+    fn ascii_glyph_rows_fit_the_five_column_font_and_non_ascii_uses_box() {
+        for code in 0x20..=0x7E {
+            let raster = rows(char::from_u32(code).unwrap());
+            assert!(raster.iter().all(|&row| row <= 0x1F), "U+{code:04X}");
+        }
+
+        let blank = glyph(' ');
+        assert!(blank.iter().flatten().all(|&pixel| !pixel));
+        let box_glyph = glyph('\u{7F}');
+        assert!(box_glyph.iter().flatten().any(|&pixel| pixel));
+        assert_eq!(rows('\u{7F}'), rows('\u{80}'));
+        assert_eq!(blank.len(), 2 * HEIGHT);
+        assert_eq!(blank[0].len(), 2 * WIDTH);
+    }
+}
