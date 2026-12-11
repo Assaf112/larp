@@ -393,4 +393,11 @@ mod tests {
         assert_eq!((weak_packed >> 21) & 7, 0); // active zone stays >= 1
         assert_eq!((weak_packed >> 24) & 7, 2); // strength 8 -> 3 (encoded 2)
     }
+
+    #[test]
+    fn unknown_raw_intensity_values_keep_the_default_strength() {
+        assert_eq!(Intensity::from_raw(0), Intensity::Strong);
+        assert_eq!(Intensity::from_raw(4), Intensity::Strong);
+        assert_eq!(Intensity::from_raw(u8::MAX), Intensity::Strong);
+    }
 }
